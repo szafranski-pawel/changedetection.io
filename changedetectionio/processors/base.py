@@ -241,6 +241,8 @@ class difference_detection_processor():
         # Only render values that really contain Jinja2, so a literal like {%22 (URL-encoded JSON) is sent as-is,
         # the same rule the edit form validates with
         for header_name in request_headers:
+            if challenge_ua and isinstance(header_name, str) and header_name.lower() == "user-agent":
+                continue  # about to be overwritten by the solved UA — don't render it
             value = request_headers.get(header_name)
             if isinstance(value, str) and JINJA2_MARKER_PATTERN.search(value):
                 request_headers.update({header_name: jinja_render(template_str=value)})
