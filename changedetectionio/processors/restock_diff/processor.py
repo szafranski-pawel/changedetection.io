@@ -29,37 +29,6 @@ class MoreThanOnePriceFound(Exception):
     def __init__(self):
         return
 
-def _search_prop_by_value(matches, value):
-    for properties in matches:
-        for prop in properties:
-            if value in prop[0]:
-                return prop[1]  # Yield the desired value and exit the function
-
-def _deduplicate_prices(data):
-    import re
-
-    '''
-    Some price data has multiple entries, OR it has a single entry with ['$159', '159', 159, "$ 159"] or just "159"
-    Get all the values, clean it and add it to a set then return the unique values
-    '''
-    unique_data = set()
-
-    # Return the complete 'datum' where its price was not seen before
-    for datum in data:
-
-        if isinstance(datum.value, list):
-            # Process each item in the list
-            # parse_currency() understands decimal commas ("39,99"), stripping to [^\d.] first would turn that into 3999
-            normalized_value = set([Restock().parse_currency(str(item)) for item in datum.value if str(item).strip()])
-            unique_data.update(v for v in normalized_value if v is not None)
-        else:
-            # Process single value
-            v = Restock().parse_currency(str(datum.value))
-            if v is not None:
-                unique_data.add(v)
-
-    return list(unique_data)
-
 
 def _extruct_og_flat(data):
     """Turn extruct's [{'properties': [[key, value], ...]}] into a flat dict."""
@@ -322,7 +291,6 @@ def _combine_with_pure_partial(pure_data, fetched, scoped,
 #
 # Additional Context:
 # -------------------
-# - jsonpath_ng (used to query the parsed data) is pure Python and doesn't leak
 # - The leak is specifically from lxml's document parsing, not the JSONPath queries
 # - Linux-only because multiprocessing spawn is well-tested there; other platforms
 #   use direct call as fallback
@@ -442,7 +410,8 @@ def extract_itemprop_availability_safe(html_content, url=None) -> Restock:
 
     Args:
         html_content: HTML string to parse
-        url: Watch URL used to select the product in the page (None keeps legacy behaviour)
+        url: Watch URL used to select the product in the page; without it, a
+            single unambiguous product is used
 
     Returns:
         Restock: Extracted availability data
@@ -465,11 +434,11 @@ def extract_itemprop_availability_safe(html_content, url=None) -> Restock:
         logger.trace("Attempting pure Python metadata extraction (no lxml)")
         extracted_data = extract_metadata_pure_python(html_content)
         main_product = select_main_product_for_processing(
-            extracted_data.get('json-ld', []), url=url) if url else None
+            extracted_data.get('json-ld', []), url=url)
         price_data = query_price_availability(
             extracted_data, url=url, main_product=main_product)
         pure_price_data = price_data or {}
-        pure_had_main = bool(url) and main_product is not None
+        pure_had_main = main_product is not None
 
         # If we got price AND availability, we're done! price=0 is valid.
         if price_data.get('price') is not None and price_data.get('availability') is not None:
@@ -607,9 +576,6 @@ def get_itemprop_availability_with_provenance(html_content, url=None):
     The provenance flag is used by the safe wrapper so a page-unique fallback
     price is never merged with a selected-main availability from pure Python.
     """
-    from jsonpath_ng import parse
-
-    import re
     now = time.time()
     import extruct
     logger.trace(f"Imported extruct module in {time.time() - now:.3f}s")
@@ -628,62 +594,9 @@ def get_itemprop_availability_with_provenance(html_content, url=None):
 
     logger.trace(f"Extruct basic extract of all metadata done in {time.time() - now:.3f}s")
 
-    if url:
-        value, had_main = _scoped_get_itemprop_availability_with_provenance(data, url)
-        logger.trace(f"Processed with Extruct (scoped) in {time.time()-now:.3f}s")
-        return value, had_main
-
-    # First phase, dead simple scanning of anything that looks useful
-    value = Restock()
-    if data:
-        logger.debug("Using jsonpath to find price/availability/etc")
-        price_parse = parse('$..(price|Price)')
-        pricecurrency_parse = parse('$..(priceCurrency|pricecurrency|currency)')
-        availability_parse = parse('$..(availability|Availability)')
-
-        price_result = _deduplicate_prices(price_parse.find(data))
-        if price_result:
-            # Right now, we just support single product items, maybe we will store the whole actual metadata seperately in teh future and
-            # parse that for the UI?
-            if len(price_result) > 1:
-                # See of all prices are different, in the case that one product has many embedded data types with the same price
-                # One might have $121.95 and another 121.95 etc
-                logger.warning(f"More than one price found {price_result}, throwing exception, cant use this plugin.")
-                raise MoreThanOnePriceFound()
-
-            value['price'] = price_result[0]
-
-        pricecurrency_result = pricecurrency_parse.find(data)
-        if pricecurrency_result:
-            value['currency'] = pricecurrency_result[0].value
-
-        availability_result = availability_parse.find(data)
-        if availability_result:
-            value['availability'] = availability_result[0].value
-
-        # Second, go dig OpenGraph which is something that jsonpath_ng cant do because of the tuples and double-dots (:)
-        if not value.get('price') or not value.get('availability') or not value.get('currency'):
-            logger.debug("Alternatively digging through OpenGraph properties for restock/price info..")
-            jsonpath_expr = parse('$..properties')
-
-            for match in jsonpath_expr.find(data):
-                if not value.get('price'):
-                    value['price'] = _search_prop_by_value([match.value], "price:amount")
-                if not value.get('availability'):
-                    value['availability'] = _search_prop_by_value([match.value], "product:availability")
-                if not value.get('currency'):
-                    value['currency'] = _search_prop_by_value([match.value], "price:currency")
-
-        # Normalise after both sources have been tried, otherwise an availability that came from
-        # OpenGraph stays raw. The OpenGraph vocabulary spells it "in stock" while the in-stock
-        # matcher looks for "instock", so the spaces have to go too.
-        if value.get('availability'):
-            value['availability'] = re.sub(r'(?i)^(https|http)://schema.org/', '',
-                                           value.get('availability').strip(' "\'').lower())
-            value['availability'] = re.sub(r'\s+', '', value['availability'])
-    logger.trace(f"Processed with Extruct in {time.time()-now:.3f}s")
-
-    return value, False
+    value, had_main = _scoped_get_itemprop_availability_with_provenance(data, url)
+    logger.trace(f"Processed with Extruct (scoped) in {time.time()-now:.3f}s")
+    return value, had_main
 
 
 def get_itemprop_availability(html_content, url=None) -> Restock:

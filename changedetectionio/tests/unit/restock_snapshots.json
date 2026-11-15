@@ -630,22 +630,6 @@
       }
     }
   },
-  "legacy": {
-    "legacy_split_price": {
-      "pure": {
-        "availability": null,
-        "currency": null,
-        "in_stock": null,
-        "price": 1299.0
-      },
-      "safe": {
-        "availability": null,
-        "currency": null,
-        "in_stock": null,
-        "price": 1299.0
-      }
-    }
-  },
   "manifest": {
     "extruct": "0.18.0",
     "fixture_policy": "reduced synthetic fragments only; full pages stay private",

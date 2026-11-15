@@ -15,6 +15,7 @@ extruct (with subprocess isolation on Linux).
 from html.parser import HTMLParser
 import html as html_module
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from collections import Counter
 import json
 import os
 import re
@@ -192,6 +193,12 @@ def _canonical_url_parts(url):
     kept in the URL; identity matching ignores the tracking bucket. Unknown
     parameters stay comparable because they can distinguish variants.
     """
+    if url is None:
+        return {
+            'host': '', 'path': '', 'last_segment': '',
+            'query': {'tracking': {}, 'identity': {}, 'unknown': {}},
+            'variant_values': set(), 'product_values': set(),
+        }
     raw = str(url)
     if raw.strip():
         try:
@@ -811,16 +818,12 @@ def _offer_availability(offer):
     return _single_availability(_ci_get(offer, 'availability'))
 
 
-def _consensus(values, first_wins=False):
+def _consensus(values):
     unique = []
     for value in values:
         if value is not None and value not in unique:
             unique.append(value)
-    if len(unique) == 1:
-        return unique[0]
-    if first_wins:
-        return next((value for value in values if value is not None), None)
-    return None
+    return unique[0] if len(unique) == 1 else None
 
 
 def product_offer_data(product):
@@ -906,11 +909,9 @@ def _collapse_duplicate_products(top_level_products, url=None):
                   if data.get('price') is not None]
         if len(priced) == 1:
             return [priced[0][0]]
-        counts = {}
-        for _product, data in priced:
-            counts[data['price']] = counts.get(data['price'], 0) + 1
+        counts = Counter(data['price'] for _product, data in priced)
         if counts:
-            best_price, best_count = max(counts.items(), key=lambda item: item[1])
+            best_price, best_count = counts.most_common(1)[0]
             if best_count * 2 > len(top_level_products):
                 winning = [data for _product, data in priced
                            if data['price'] == best_price]
@@ -1837,6 +1838,7 @@ class MicrodataExtractor(HTMLParser):
                 'offer_prices': [],
                 'currencies': [],
                 'availabilities': [],
+                'legacy_price': None,
             }
             if scope['is_product']:
                 self.microdata['product_scopes'] += 1
@@ -1918,6 +1920,10 @@ class MicrodataExtractor(HTMLParser):
                         break
             if legacy is not None:
                 self.microdata['legacy_price'] = legacy
+                for _tag, scope in reversed(self.tag_stack):
+                    if scope and scope.get('is_product'):
+                        scope['legacy_price'] = legacy
+                        break
                 if text and price is None:
                     self.microdata['price'] = legacy
                     self._record('prices', legacy_text or str(legacy))
@@ -2025,81 +2031,6 @@ def extract_metadata_pure_python(html_content):
     return result
 
 
-def _legacy_query_price_availability(extracted_data):
-    """Frozen whole-document behaviour for url=None/direct callers.
-
-    New extraction/selection rules belong in the scoped path; this function is
-    intentionally kept small so existing integrations keep their old semantics.
-    """
-    from jsonpath_ng import parse
-
-    result = {}
-
-    # 1. Try JSON-LD first (most reliable and common)
-    for data in extracted_data.get('json-ld', []):
-        try:
-            # Use jsonpath to find price/availability anywhere in the structure
-            price_parse = parse('$..(price|Price)')
-            availability_parse = parse('$..(availability|Availability)')
-            currency_parse = parse('$..(priceCurrency|pricecurrency|currency)')
-
-            price_results = [m.value for m in price_parse.find(data)]
-            if price_results and not result.get('price'):
-                # Handle various price formats
-                price_val = price_results[0]
-                if isinstance(price_val, (int, float)):
-                    result['price'] = float(price_val)
-                elif isinstance(price_val, str):
-                    # Extract numeric value from string, see Restock.parse_currency() for every caller
-                    try:
-                        result['price'] = Restock().parse_currency(price_val)
-                    except ValueError:
-                        pass
-
-            avail_results = [m.value for m in availability_parse.find(data)]
-            if avail_results and not result.get('availability'):
-                result['availability'] = str(avail_results[0])
-
-            curr_results = [m.value for m in currency_parse.find(data)]
-            if curr_results and not result.get('currency'):
-                result['currency'] = str(curr_results[0])
-
-            # If we found price, this JSON-LD block is good
-            if result.get('price'):
-                logger.debug(f"Pure Python: Found price data in JSON-LD: {result}")
-                break
-
-        except Exception as e:
-            logger.debug(f"Error querying JSON-LD: {e}")
-            continue
-
-    # 2. Try OpenGraph if JSON-LD didn't provide everything
-    og_data = extracted_data.get('opengraph', {})
-    if not result.get('price') and 'og:price:amount' in og_data:
-        try:
-            result['price'] = float(og_data['og:price:amount'])
-        except ValueError:
-            pass
-    if not result.get('currency') and 'og:price:currency' in og_data:
-        result['currency'] = og_data['og:price:currency']
-    if not result.get('availability') and 'og:availability' in og_data:
-        result['availability'] = og_data['og:availability']
-
-    # 3. Use microdata as last resort
-    microdata = extracted_data.get('microdata', {})
-    legacy_price = microdata.get('legacy_price')
-    if not result.get('price') and 'price' in microdata and microdata['price'] is not None:
-        result['price'] = microdata['price']
-    if not result.get('price') and legacy_price is not None:
-        result['price'] = legacy_price
-    if not result.get('currency') and 'currency' in microdata and microdata['currency'] is not None:
-        result['currency'] = microdata['currency']
-    if not result.get('availability') and 'availability' in microdata and microdata['availability'] is not None:
-        result['availability'] = microdata['availability']
-
-    return result
-
-
 def _query_price_availability_scoped(extracted_data, url, main_product=_UNSET):
     """Product-scoped extraction: select one product, then use only its values."""
     if main_product is _UNSET:
@@ -2138,6 +2069,8 @@ def _query_price_availability_scoped(extracted_data, url, main_product=_UNSET):
             raw_prices = source.get('prices', [])
         elif scopes == 1 and confirmed:
             raw_prices = source.get('offer_prices') or source.get('prices', [])
+            if not source.get('prices') and source.get('legacy_price') is not None:
+                raw_prices = [source['legacy_price']]
         else:
             raw_prices = []
         prices = {_as_price(value) for value in raw_prices}
@@ -2217,6 +2150,8 @@ def _query_price_availability_scoped(extracted_data, url, main_product=_UNSET):
             return {}
 
     raw_prices = microdata.get('offer_prices') or microdata.get('prices', [])
+    if scopes == 1 and not microdata.get('prices') and microdata.get('legacy_price') is not None:
+        raw_prices = [microdata['legacy_price']]
     prices = {_as_price(value) for value in raw_prices}
     prices.discard(None)
     price_from_og = False
@@ -2256,13 +2191,10 @@ def _query_price_availability_scoped(extracted_data, url, main_product=_UNSET):
 
 
 def query_price_availability(extracted_data, url=None, main_product=_UNSET):
-    """
-    Query extracted metadata for price and availability information.
+    """Query extracted metadata for price and availability information.
 
-    `url=None` keeps the original whole-document behaviour for direct callers.
-    When the restock processor passes the watch URL, extraction is scoped to the
-    Product/ProductGroup that belongs to that URL.
+    The product is selected from the page; `url` is the watch URL used to scope
+    that selection. Without a URL, a single unambiguous product is still used.
     """
-    if url:
-        return _query_price_availability_scoped(extracted_data, url, main_product=main_product)
-    return _legacy_query_price_availability(extracted_data)
+    return _query_price_availability_scoped(
+        extracted_data, url, main_product=main_product)
