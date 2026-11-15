@@ -64,6 +64,24 @@ class TestDiffBuilder(unittest.TestCase):
             assert query_price_availability(extract_metadata_pure_python(ld_json)).get('price') == expected, f"pure python JSON-LD {raw!r}"
             assert query_price_availability(extract_metadata_pure_python(microdata_text)).get('price') == expected, f"pure python microdata text {raw!r}"
 
+    def test_price_parser_edge_cases(self):
+        from changedetectionio.processors.restock_diff import Restock
+
+        assert Restock().parse_currency('50% OFF') is None
+        assert Restock().parse_currency('Save 50%') is None
+        assert Restock().parse_currency('Free') is None
+        assert Restock().parse_currency('Free shipping') is None
+        assert Restock().parse_currency('Rp 1.550.000') == 1550000.0
+        assert Restock().parse_currency('1,235€ 99') == 1235.99
+        assert Restock().parse_currency('140.600') == 140600.0
+        assert Restock().parse_currency('1\u2019299.00') == 1299.0
+        assert Restock().parse_currency('1\u2018299.00') == 1299.0
+        assert Restock().parse_currency('1\u02bc299.00') == 1299.0
+        assert Restock().parse_currency('1\u00b4299.00') == 1299.0
+        assert Restock().parse_currency('2 x 10,00') is None
+        assert Restock().parse_currency('10.00 - 20.00') is None
+        assert Restock().parse_currency('-5') is None
+
     def test_null_price_from_unavailable_product_is_none(self):
         """Intimissimi emits the literal string "null" for price on an unavailable product.
         Restock must store it as None, otherwise the processor's float(price) raises."""

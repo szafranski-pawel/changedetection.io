@@ -1,6 +1,7 @@
 import copy
 
 from changedetectionio.processors.restock_diff.pure_python_extractor import (
+    _GRAPH_DEPTH_CAP,
     _GRAPH_NODE_CAP,
     _collect_product_candidates,
     _resolve_jsonld_graph,
@@ -135,6 +136,19 @@ def test_graph_resolution_does_not_mutate_input():
 def test_graph_node_cap_returns_conflict_and_original():
     blocks = [{'@type': 'Product', '@id': f'#p{i}', 'sku': str(i)}
               for i in range(_GRAPH_NODE_CAP + 1)]
+
+    resolved, conflict = _resolve_jsonld_graph(
+        blocks, base_url='https://shop.example/product/main')
+
+    assert conflict is True
+    assert resolved is blocks
+
+
+def test_graph_depth_cap_returns_conflict_and_original():
+    node = {'@type': 'Product', 'offers': {'price': '10'}}
+    for _ in range(_GRAPH_DEPTH_CAP + 1):
+        node = {'nested': node}
+    blocks = [node]
 
     resolved, conflict = _resolve_jsonld_graph(
         blocks, base_url='https://shop.example/product/main')

@@ -4,6 +4,7 @@ from . import Restock
 from .pure_python_extractor import _as_price, _fill_missing
 from loguru import logger
 from changedetectionio.content_fetchers.exceptions import checksumFromPreviousCheckWasTheSame
+from changedetectionio.html_tools import lxml_guard
 
 import urllib3
 import time
@@ -507,12 +508,27 @@ def extract_itemprop_availability_safe(html_content, url=None) -> Restock:
             del html_bytes
             gc.collect()
 
+            if not parent_conn.poll(60):
+                p.terminate()
+                p.join(5)
+                if p.is_alive():
+                    p.kill()
+                    p.join()
+                parent_conn.close()
+                child_conn.close()
+                raise TimeoutError('extruct subprocess timed out')
+
             # Receive result as JSON
             result_bytes = parent_conn.recv_bytes()
             result = json.loads(result_bytes.decode('utf-8'))
 
-            # Wait for subprocess to complete
-            p.join()
+            # Wait for subprocess to complete, but never block a worker forever.
+            if not p.join(10):
+                p.terminate()
+                p.join(5)
+                if p.is_alive():
+                    p.kill()
+                    p.join()
 
             # Close pipes
             parent_conn.close()
@@ -546,6 +562,12 @@ def extract_itemprop_availability_safe(html_content, url=None) -> Restock:
                     raise Exception(f"{exception_type}: {exception_msg}")
 
         except MoreThanOnePriceFound:
+            raise
+        except TimeoutError:
+            logger.warning("Subprocess extraction timed out; using pure Python result")
+            gc.collect()
+            if pure_price_data:
+                return Restock(pure_price_data)
             raise
         except Exception as e:
             # If multiprocessing itself fails, log and fall back to direct call
@@ -595,9 +617,11 @@ def get_itemprop_availability_with_provenance(html_content, url=None):
     now = time.time()
 
     # Extruct is very slow, I'm wondering if some ML is going to be faster (800ms on my i7), 'rdfa' seems to be the heaviest.
-    syntaxes = ['dublincore', 'json-ld', 'microdata', 'microformat', 'opengraph']
+    syntaxes = ['json-ld', 'microdata', 'opengraph']
     try:
-        data = extruct.extract(html_content, syntaxes=syntaxes)
+        with lxml_guard():
+            data = extruct.extract(
+                html_content, base_url=url, syntaxes=syntaxes, errors='log')
     except Exception as e:
         logger.warning(f"Unable to extract data, document parsing with extruct failed with {type(e).__name__} - {str(e)}")
         return Restock(), False

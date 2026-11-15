@@ -14,11 +14,12 @@ extruct (with subprocess isolation on Linux).
 
 from html.parser import HTMLParser
 import html as html_module
-from urllib.parse import unquote, parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 import json
 import os
 import re
 from loguru import logger
+from w3lib.url import canonicalize_url
 from . import MISSING_STRINGS, Restock
 
 _UNSET = object()
@@ -155,13 +156,22 @@ _TRAILING_ROUTE = re.compile(
     r'^(?:reviews?|ratings?|comments?|page(?:[-_]?\d+)?|details?|specs?|'
     r'description|questions?|gallery)$', re.IGNORECASE)
 
-_TRACKING_PREFIXES = ('utm_', 'pk_', 'mtm_', 'hsa_', 'oly_', 'vero_')
-_TRACKING_KEYS = {
-    '_ga', '_gl', 'dclid', 'fbclid', 'gclid', 'igshid', 'mc_cid', 'mc_eid',
-    'msclkid', 'ttclid', 'twclid', 'yclid',
-}
 _VARIANT_KEYS = {'variant', 'variantid', 'variant_id'}
 _PRODUCT_KEYS = {'id', 'sku', 'pid', 'productid', 'product_id'}
+
+# shortcut: curated tracker list; replace only if a maintained pure-Python
+# ClearURLs-compatible ruleset becomes available. Keep it conservative:
+# source/sid/ref can be real variant selectors on some shops.
+_TRACKING_PREFIXES = (
+    'utm_', 'pk_', 'mtm_', 'hsa_', 'oly_', 'vero_', 'af_', 'adj_', 'at_',
+    'cm_', 'bsft_', 'mt_', 'fb_', 'hs_', 'piwik_', 'mc_', 'ir_', 'vgo_',
+    'sms_', 'eml_', 'nb_',
+)
+_TRACKING_KEYS = {
+    '_ga', '_gl', 'dclid', 'fbclid', 'gclid', 'gbraid', 'igshid',
+    'mc_cid', 'mc_eid', 'msclkid', 'srsltid', 'ttclid', 'twclid',
+    'wbraid', 'yclid',
+}
 
 
 def _query_class(key):
@@ -178,18 +188,25 @@ def _query_class(key):
 def _canonical_url_parts(url):
     """One normalized view of a product URL.
 
-    Tracking parameters disappear. Identity parameters and unknown parameters
-    both remain comparable; unknown params are deliberately not discarded
-    because they can distinguish variants (size, colour, capacity).
+    w3lib handles generic normalization. Tracking parameters are classified but
+    kept in the URL; identity matching ignores the tracking bucket. Unknown
+    parameters stay comparable because they can distinguish variants.
     """
-    parsed = urlparse(str(url))
-    segments = [unquote(segment) for segment in parsed.path.split('/') if segment]
-    if segments:
-        segments[-1] = re.sub(
-            r'\.(?:html?|php|aspx?)$', '', segments[-1], flags=re.IGNORECASE)
-    path = '/' + '/'.join(segment.casefold() for segment in segments) if segments else ''
-    last_segment = segments[-1].casefold() if segments else ''
+    raw = str(url)
+    if raw.strip():
+        try:
+            raw = canonicalize_url(raw, keep_blank_values=True)
+        except Exception:
+            raw = str(url)
+    parsed = urlparse(raw)
+    raw_segments = [segment for segment in parsed.path.split('/') if segment]
+    if raw_segments:
+        raw_segments[-1] = re.sub(
+            r'\.(?:html?|php|aspx?)$', '', raw_segments[-1], flags=re.IGNORECASE)
+    path = '/' + '/'.join(segment.casefold() for segment in raw_segments) if raw_segments else ''
+    last_segment = unquote(raw_segments[-1]).casefold() if raw_segments else ''
 
+    host = (parsed.hostname or '').casefold().rstrip('.')
     query = {'tracking': {}, 'identity': {}, 'unknown': {}}
     variant_values = set()
     product_values = set()
@@ -212,7 +229,7 @@ def _canonical_url_parts(url):
                     r'[^a-z0-9]+', '', key_lower[len('dwvar_'):].split('_')[0]))
 
     return {
-        'host': parsed.netloc.casefold().removeprefix('www.'),
+        'host': host.removeprefix('www.'),
         'path': path,
         'last_segment': last_segment,
         'query': query,
@@ -372,13 +389,28 @@ def _last_segment(url):
     return _canonical_url_parts(url)['last_segment']
 
 
+def _comparison_path(parts):
+    segments = [segment for segment in parts['path'].split('/') if segment]
+    while segments and _TRAILING_ROUTE.match(segments[-1]):
+        segments.pop()
+    if not segments:
+        return ''
+    last_index = len(segments) - 1
+    # Numeric ancestor segments are usually category/store ids; the final
+    # segment is the product code and must never be dropped.
+    return '/'.join(segment for index, segment in enumerate(segments)
+                    if index == last_index or not segment.isdigit())
+
+
 def _same_path_host(left, right):
     left_parts = _canonical_url_parts(left)
     right_parts = _canonical_url_parts(right)
     if (left_parts['host'] and right_parts['host']
             and left_parts['host'] != right_parts['host']):
         return False
-    return left_parts['last_segment'] == right_parts['last_segment']
+    left_path = _comparison_path(left_parts)
+    right_path = _comparison_path(right_parts)
+    return bool(left_path and left_path == right_path)
 
 
 def _variant_match_score(variant, url):
@@ -562,16 +594,20 @@ def _match_product_score(product, url_tokens):
     return _match_keys_score(_product_keys(product), url_tokens)
 
 
-def _product_url_path(product):
-    value = _ci_get(product, 'url') or _ci_get(product, '@id')
-    return _canonical_url_parts(value)['path'] if isinstance(value, str) else ''
-
-
 def _exact_url_match(product, url):
     if not url:
         return False
-    watch_path = _canonical_url_parts(url)['path']
-    return bool(watch_path and _product_url_path(product) == watch_path)
+    watch_parts = _canonical_url_parts(url)
+    if not watch_parts['path']:
+        return False
+    product_value = _ci_get(product, 'url') or _ci_get(product, '@id')
+    if not isinstance(product_value, str):
+        return False
+    product_parts = _canonical_url_parts(product_value)
+    if (product_parts['host']
+            and product_parts['host'] != watch_parts['host']):
+        return False
+    return product_parts['path'] == watch_parts['path']
 
 
 def _product_identity_confirmed(product, url):
@@ -601,9 +637,7 @@ def _product_identity(product):
 
 
 _GRAPH_NODE_CAP = 1000
-_GRAPH_LINK_KEYS = {
-    'mainentity', 'mainentityofpage', 'hasvariant', 'isvariantof',
-}
+_GRAPH_DEPTH_CAP = 100
 
 
 def _resolve_jsonld_graph(blocks, base_url=None):
@@ -618,11 +652,16 @@ def _resolve_jsonld_graph(blocks, base_url=None):
 
     nodes = []
     index = {}
+    too_deep = False
 
-    def collect(value):
+    def collect(value, depth=0):
+        nonlocal too_deep
+        if depth > _GRAPH_DEPTH_CAP:
+            too_deep = True
+            return
         if isinstance(value, list):
             for entry in value:
-                collect(entry)
+                collect(entry, depth + 1)
             return
         if not isinstance(value, dict):
             return
@@ -632,11 +671,11 @@ def _resolve_jsonld_graph(blocks, base_url=None):
             absolute = urljoin(base_url or '', identifier)
             index.setdefault(absolute, []).append(value)
         for child in value.values():
-            collect(child)
+            collect(child, depth + 1)
 
     for block in blocks:
         collect(block)
-    if len(nodes) > _GRAPH_NODE_CAP:
+    if len(nodes) > _GRAPH_NODE_CAP or too_deep:
         return blocks, True
 
     referenced_duplicate = False
@@ -656,13 +695,7 @@ def _resolve_jsonld_graph(blocks, base_url=None):
                 return dict(value)
             if len(targets) == 1 and absolute not in seen:
                 return resolve(targets[0], seen | {absolute})
-        result = {}
-        for key, child in value.items():
-            if isinstance(key, str) and key.casefold() in _GRAPH_LINK_KEYS:
-                result[key] = resolve(child, seen)
-            else:
-                result[key] = resolve(child, seen)
-        return result
+        return {key: resolve(child, seen) for key, child in value.items()}
 
     return [resolve(block, set()) for block in blocks], referenced_duplicate
 
@@ -1819,11 +1852,14 @@ class MicrodataExtractor(HTMLParser):
         if 'itemprop' in attrs_dict:
             itemprop = attrs_dict['itemprop']
 
-            # Price/currency/availability can be in content/href attributes
+            # Price/currency/availability can be in content/href/value attributes
             if itemprop == 'price':
-                if 'content' in attrs_dict:
-                    self.microdata['price'] = attrs_dict['content']
-                    self._record('prices', attrs_dict['content'])
+                value = attrs_dict.get('content')
+                if value is None and tag in ('data', 'meter'):
+                    value = attrs_dict.get('value')
+                if value is not None:
+                    self.microdata['price'] = value
+                    self._record('prices', value)
                 else:
                     self._start_itemprop('price', tag)
 
@@ -1914,7 +1950,9 @@ class MicrodataExtractor(HTMLParser):
                 and self.current_itemprop_depth > 1
                 and re.search(r'\d', data)
                 and not data.lstrip().startswith((',', '.'))):
-            return
+            current_text = ''.join(self.current_itemprop_text).rstrip()
+            if not current_text.endswith(('.', ',')):
+                return
         self.current_itemprop_text.append(data)
 
     def handle_endtag(self, tag):
@@ -1926,6 +1964,11 @@ class MicrodataExtractor(HTMLParser):
             if self.tag_stack[index][0] == tag:
                 del self.tag_stack[index:]
                 break
+
+    def close(self):
+        super().close()
+        if self.current_itemprop:
+            self._finish_itemprop()
 
 
 def extract_metadata_pure_python(html_content):
@@ -1972,6 +2015,7 @@ def extract_metadata_pure_python(html_content):
     try:
         microdata_extractor = MicrodataExtractor()
         microdata_extractor.feed(html_content)
+        microdata_extractor.close()
         result['microdata'] = microdata_extractor.microdata
         if result['microdata'].get('prices') or result['microdata'].get('availabilities'):
             logger.trace(f"Pure Python: Found microdata: {result['microdata']}")

@@ -111,11 +111,15 @@ jsonschema>=4.26.0,<5.0.0
 loguru
 
 # For scraping all possible metadata relating to products so we can do better restock detection
-extruct
+extruct==0.18.0
 
-# For cleaning up unknown currency formats
-babel==2.18.0
+# URL normalization for restock product identity
+w3lib>=2.6,<3
+# Robust price-string parsing (separators, currency symbols)
+price-parser~=0.5.1
+
 # For internationalization (i18n) support
+babel==2.18.0
 Flask-Babel>=4.0.0
 
 # rapidfuzz (MIT) - do NOT swap back to `levenshtein`, which is GPL-2.0-or-later
@@ -134,8 +138,7 @@ referencing==0.37.0  # jsonschema-path>=0.4.x allows <0.38.0; 0.37.0 is current 
 
 # For conditions
 panzi-json-logic
-# For conditions - extracted number from a body of text
-price-parser
+# For conditions - extracted number from a body of text (price-parser is declared above)
 
 # flask_socket_io - incorrect package name, already have flask-socketio above
 
