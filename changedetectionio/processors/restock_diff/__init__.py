@@ -1,7 +1,7 @@
 
-from babel.numbers import parse_decimal
 from changedetectionio.model.Watch import model as BaseWatch
 from decimal import Decimal, InvalidOperation
+from price_parser import Price
 from typing import Union
 import math
 import re
@@ -14,6 +14,9 @@ supports_text_filters_and_triggers_elements = True
 supports_request_type = True
 _price_re = re.compile(r"Price:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
 MISSING_STRINGS = {'', 'null', 'none', 'n/a', 'na', 'not_available', 'notavailable', 'undefined'}
+_UNICODE_PRICE_SEPARATORS = str.maketrans({
+    '\u2018': "'", '\u2019': "'", '\u02bc': "'", '\u00b4': "'",
+})
 
 
 class Restock(dict):
@@ -24,34 +27,30 @@ class Restock(dict):
     #   pure_python_extractor.py MicrodataExtractor, query_price_availability()
     #   plugins/llm_restock.py get_itemprop_availability_override() (price the LLM returns as a string)
     def parse_currency(self, raw_value: str) -> Union[float, None]:
-        # Clean and standardize the value (ie 1,400.00 should be 1400.00), even better would be store the whole thing as an integer.
-        standardized_value = raw_value
+        """Parse a price with price-parser; no digits means no price.
 
-        if ',' in standardized_value and '.' in standardized_value:
-            # Identify the correct decimal separator
-            if standardized_value.rfind('.') > standardized_value.rfind(','):
-                standardized_value = standardized_value.replace(',', '')
-            else:
-                standardized_value = standardized_value.replace('.', '').replace(',', '.')
-        elif re.fullmatch(r'\D*\d{1,3}(,\d{3})+\D*', standardized_value):
-            # Only thousands separators ie "1,299"
-            standardized_value = standardized_value.replace(',', '')
-        else:
-            standardized_value = standardized_value.replace(',', '.')
-
-        # Remove any non-numeric characters except for the decimal point
-        standardized_value = re.sub(r'[^\d.-]', '', standardized_value)
-
-        if standardized_value:
-            # Convert to float
-            # @todo locale needs to be the locale of the webpage
-            try:
-                value = float(parse_decimal(standardized_value, locale='en'))
-            except (ValueError, ArithmeticError):
-                return None
-            return value if math.isfinite(value) else None
-
-        return None
+        The digit guard keeps labels such as "Free shipping" from becoming 0.
+        Price-parser handles separator guessing, currency symbols and thousands
+        separators; its amount is the one place price text becomes a number.
+        """
+        raw = str(raw_value).translate(_UNICODE_PRICE_SEPARATORS)
+        if not re.search(r'\d', raw):
+            return None
+        # "2 x 10,00" and ranges are not a single price; refuse rather than
+        # returning the multiplier or the first endpoint.
+        if re.search(r'\d\s*[x×]\s*\d', raw, re.IGNORECASE):
+            return None
+        if re.search(r'\d\s*[-–—]\s*\d', raw):
+            return None
+        if re.match(r'^\s*-\s*\d', raw):
+            return None
+        try:
+            amount = Price.fromstring(raw).amount_float
+        except Exception:
+            return None
+        if amount is None or not math.isfinite(amount):
+            return None
+        return amount
 
     def __init__(self, *args, **kwargs):
         # Define default values

@@ -33,6 +33,8 @@ POSITIVE_STOCK = (
 FIXTURE_MANIFEST = {
     'extruct': '0.18.0',
     'lxml': '6.x',
+    'w3lib': '2.6.x',
+    'price-parser': '0.5.x',
     'python': '3.11+',
     'fixture_policy': 'reduced synthetic fragments only; full pages stay private',
 }
@@ -362,6 +364,10 @@ def test_fixture_manifest_versions():
 
     assert version('extruct') == FIXTURE_MANIFEST['extruct']
     assert version('lxml').split('.')[0] == FIXTURE_MANIFEST['lxml'].split('.')[0]
+    assert tuple(version('w3lib').split('.')[:2]) == tuple(
+        FIXTURE_MANIFEST['w3lib'].split('.')[:2])
+    assert tuple(version('price-parser').split('.')[:2]) == tuple(
+        FIXTURE_MANIFEST['price-parser'].split('.')[:2])
 
 
 def test_restock_snapshots():

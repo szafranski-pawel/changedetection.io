@@ -650,6 +650,8 @@
     "extruct": "0.18.0",
     "fixture_policy": "reduced synthetic fragments only; full pages stay private",
     "lxml": "6.x",
-    "python": "3.11+"
+    "price-parser": "0.5.x",
+    "python": "3.11+",
+    "w3lib": "2.6.x"
   }
 }

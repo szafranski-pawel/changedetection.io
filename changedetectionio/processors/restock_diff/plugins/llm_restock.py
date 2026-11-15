@@ -163,10 +163,15 @@ def _extract_jsonld(html_content: str) -> str:
     """Extract the JSON-LD blocks that contain price/availability info (reliable structured
     product data). Blocks without any price/stock signal (breadcrumbs, site metadata, etc.)
     are skipped so they don't crowd out the useful content."""
-    blocks = re.findall(
-        r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
-        html_content, flags=re.DOTALL | re.IGNORECASE
-    )
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html_content, 'html.parser')
+        blocks = [script.get_text() for script in soup.find_all(
+            'script', attrs={'type': re.compile(r'application/ld\+json', re.I)})]
+    except Exception:
+        blocks = re.findall(
+            r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+            html_content, flags=re.DOTALL | re.IGNORECASE)
     if not blocks:
         return ''
     relevant = [b.strip() for b in blocks if _JSONLD_RELEVANT.search(b)]
@@ -192,11 +197,11 @@ _CHROME_PATTERNS = re.compile(
 )
 
 
-def _remove_chrome(html_content: str) -> str:
+def _remove_chrome(html_content: str):
     """Use BS4 to strip navigation, header, footer and recommendation noise.
 
-    Uses html.parser (built-in, no lxml) to avoid memory leak issues.
-    Falls back to the original HTML string if BS4 fails for any reason.
+    Returns the parsed BeautifulSoup tree, or None if BS4 fails. Uses
+    html.parser (built-in, no lxml) to avoid memory leak issues.
     """
     try:
         from bs4 import BeautifulSoup, Tag
@@ -223,16 +228,15 @@ def _remove_chrome(html_content: str) -> str:
             if _CHROME_PATTERNS.search(cls_str + ' ' + id_str):
                 tag.decompose()
 
-        return str(soup)
+        return soup
     except Exception as e:
         logger.debug(f"BS4 chrome removal failed ({e}), using raw HTML")
-        return html_content
+        return None
 
 
 # Removing site chrome must leave at least this share of the page's text. Less means a page-wide wrapper matched a
 # chrome pattern (e.g. <div class="has-sidebar"> around everything) and took the content with it
 _CHROME_MIN_KEPT = 0.1
-
 
 def _html_text(html_content: str) -> str:
     """The text of some HTML: no comments, scripts, styles or tags, common entities decoded, whitespace collapsed."""
@@ -257,9 +261,9 @@ def _strip_html(html_content: str, max_chars: int = _MAX_CONTENT_CHARS) -> str:
     """HTML-to-text for LLM consumption.
 
     1. Extracts JSON-LD (structured product data) to prepend.
-    2. Strips nav/header/footer/recommendation blocks via BS4, unless that would remove nearly all the text
-       (a page-wide wrapper whose class looks like chrome), then the page is kept whole.
-    3. Removes all remaining tags and collapses whitespace.
+    2. Strips nav/header/footer/recommendation blocks via BS4.
+    3. Extracts visible text with BS4 and collapses whitespace; if chrome removal
+       leaves almost no text, uses the whole page instead.
     JSON-LD is prepended so reliable price/availability data is always visible
     to the LLM regardless of how deep it sits in the page.
 
@@ -268,8 +272,14 @@ def _strip_html(html_content: str, max_chars: int = _MAX_CONTENT_CHARS) -> str:
     """
     jsonld = _extract_jsonld(html_content)
 
-    # Remove site-chrome before generic tag stripping
-    text = _html_text(_remove_chrome(html_content))
+    soup = _remove_chrome(html_content)
+    if soup is None:
+        text = _html_text(html_content)
+    else:
+        for tag in soup(['script', 'style', 'noscript', 'template']):
+            tag.decompose()
+        text = re.sub(r'\s+', ' ', soup.get_text(separator=' ')).strip()
+
     whole = _html_text(html_content)
     if len(text) < len(whole) * _CHROME_MIN_KEPT:
         logger.info(f"LLM restock fallback: removing site chrome left {len(text)} of {len(whole)} characters, "

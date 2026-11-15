@@ -1590,6 +1590,83 @@ class TestRestockProductScope(unittest.TestCase):
         self.assertEqual(extract(html, url).get('price'), 10.0)
         self.assertIsNone(extruct(html, url).get('price'))
 
+    def test_microdata_superscript_cents_are_kept(self):
+        html = """<html><body>
+        <div itemscope itemtype="http://schema.org/Product"
+             itemid="https://shop.example/product/main-1099.html">
+          <span itemprop="name">Main</span>
+          <div itemprop="offers" itemscope itemtype="http://schema.org/Offer">
+            <span itemprop="price">10.<sup>99</sup></span>
+            <link itemprop="availability" href="http://schema.org/InStock" />
+          </div>
+        </div>
+        </body></html>"""
+
+        url = 'https://shop.example/product/main-1099.html'
+        self.assertEqual(pure(html, url).get('price'), 10.99)
+        self.assertEqual(extract(html, url).get('price'), 10.99)
+
+    def test_microdata_data_value_price(self):
+        html = """<html><body>
+        <div itemscope itemtype="http://schema.org/Product"
+             itemid="https://shop.example/product/main-1099.html">
+          <span itemprop="name">Main</span>
+          <div itemprop="offers" itemscope itemtype="http://schema.org/Offer">
+            <data itemprop="price" value="10.99">ten ninety nine</data>
+            <link itemprop="availability" href="http://schema.org/InStock" />
+          </div>
+        </div>
+        </body></html>"""
+
+        url = 'https://shop.example/product/main-1099.html'
+        self.assertEqual(pure(html, url).get('price'), 10.99)
+        self.assertEqual(extract(html, url).get('price'), 10.99)
+
+    def test_microdata_unclosed_price_is_finished(self):
+        html = """<html><body>
+        <div itemscope itemtype="http://schema.org/Product"
+             itemid="https://shop.example/product/main-1099.html">
+          <span itemprop="name">Main</span>
+          <div itemprop="offers" itemscope itemtype="http://schema.org/Offer">
+            <span itemprop="price">10.99
+            <link itemprop="availability" href="http://schema.org/InStock" />
+          </div>
+        </div>
+        </body></html>"""
+
+        url = 'https://shop.example/product/main-1099.html'
+        self.assertEqual(pure(html, url).get('price'), 10.99)
+        self.assertEqual(extract(html, url).get('price'), 10.99)
+
+    def test_extruct_continues_after_malformed_jsonld(self):
+        html = """<html><body>
+        <script type="application/ld+json">{not valid json</script>
+        <div itemscope itemtype="http://schema.org/Product"
+             itemid="https://shop.example/product/main-1099.html">
+          <span itemprop="name">Main</span>
+          <div itemprop="offers" itemscope itemtype="http://schema.org/Offer">
+            <meta itemprop="price" content="10.99" />
+            <link itemprop="availability" href="http://schema.org/InStock" />
+          </div>
+        </div>
+        </body></html>"""
+
+        url = 'https://shop.example/product/main-1099.html'
+        self.assertEqual(extruct(html, url).get('price'), 10.99)
+
+    def test_extruct_uses_base_url_for_relative_product_url(self):
+        html = """<html><body>
+        <script type="application/ld+json">
+        {"@context": "https://schema.org", "@type": "Product", "name": "Main",
+         "url": "/product/main-1099.html",
+         "offers": {"@type": "Offer", "price": "10.99",
+                    "availability": "http://schema.org/InStock"}}
+        </script>
+        </body></html>"""
+
+        url = 'https://shop.example/product/main-1099.html'
+        self.assertEqual(extruct(html, url).get('price'), 10.99)
+
     def test_variant_url_www_and_case_insensitive(self):
         html = """<html><body>
         <script type="application/ld+json">
