@@ -15,6 +15,7 @@ extruct (with subprocess isolation on Linux).
 from html.parser import HTMLParser
 import html as html_module
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from collections import Counter
 import json
 import os
 import re
@@ -811,16 +812,12 @@ def _offer_availability(offer):
     return _single_availability(_ci_get(offer, 'availability'))
 
 
-def _consensus(values, first_wins=False):
+def _consensus(values):
     unique = []
     for value in values:
         if value is not None and value not in unique:
             unique.append(value)
-    if len(unique) == 1:
-        return unique[0]
-    if first_wins:
-        return next((value for value in values if value is not None), None)
-    return None
+    return unique[0] if len(unique) == 1 else None
 
 
 def product_offer_data(product):
@@ -906,11 +903,9 @@ def _collapse_duplicate_products(top_level_products, url=None):
                   if data.get('price') is not None]
         if len(priced) == 1:
             return [priced[0][0]]
-        counts = {}
-        for _product, data in priced:
-            counts[data['price']] = counts.get(data['price'], 0) + 1
+        counts = Counter(data['price'] for _product, data in priced)
         if counts:
-            best_price, best_count = max(counts.items(), key=lambda item: item[1])
+            best_price, best_count = counts.most_common(1)[0]
             if best_count * 2 > len(top_level_products):
                 winning = [data for _product, data in priced
                            if data['price'] == best_price]
@@ -2025,25 +2020,33 @@ def extract_metadata_pure_python(html_content):
     return result
 
 
+def _jsonpath_matches(data, *patterns, first_only=False):
+    """Find alternate-case JSON keys without jsonpath-ng's deprecated union syntax."""
+    from jsonpath_ng import parse
+
+    matches = []
+    for pattern in patterns:
+        found = parse(pattern).find(data)
+        if first_only and found:
+            return found[0]
+        matches.extend(found)
+    return None if first_only else matches
+
+
 def _legacy_query_price_availability(extracted_data):
     """Frozen whole-document behaviour for url=None/direct callers.
 
     New extraction/selection rules belong in the scoped path; this function is
     intentionally kept small so existing integrations keep their old semantics.
     """
-    from jsonpath_ng import parse
-
     result = {}
 
     # 1. Try JSON-LD first (most reliable and common)
     for data in extracted_data.get('json-ld', []):
         try:
             # Use jsonpath to find price/availability anywhere in the structure
-            price_parse = parse('$..(price|Price)')
-            availability_parse = parse('$..(availability|Availability)')
-            currency_parse = parse('$..(priceCurrency|pricecurrency|currency)')
-
-            price_results = [m.value for m in price_parse.find(data)]
+            price_results = [match.value for match in _jsonpath_matches(
+                data, '$..price', '$..Price')]
             if price_results and not result.get('price'):
                 # Handle various price formats
                 price_val = price_results[0]
@@ -2056,13 +2059,16 @@ def _legacy_query_price_availability(extracted_data):
                     except ValueError:
                         pass
 
-            avail_results = [m.value for m in availability_parse.find(data)]
-            if avail_results and not result.get('availability'):
-                result['availability'] = str(avail_results[0])
+            availability_match = _jsonpath_matches(
+                data, '$..availability', '$..Availability', first_only=True)
+            if availability_match is not None and not result.get('availability'):
+                result['availability'] = str(availability_match.value)
 
-            curr_results = [m.value for m in currency_parse.find(data)]
-            if curr_results and not result.get('currency'):
-                result['currency'] = str(curr_results[0])
+            currency_match = _jsonpath_matches(
+                data, '$..priceCurrency', '$..pricecurrency', '$..currency',
+                first_only=True)
+            if currency_match is not None and not result.get('currency'):
+                result['currency'] = str(currency_match.value)
 
             # If we found price, this JSON-LD block is good
             if result.get('price'):

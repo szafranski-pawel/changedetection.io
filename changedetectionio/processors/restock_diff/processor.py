@@ -1,7 +1,7 @@
 from ..base import difference_detection_processor
 from ..exceptions import ProcessorException
 from . import Restock
-from .pure_python_extractor import _as_price, _fill_missing
+from .pure_python_extractor import _as_price, _fill_missing, _jsonpath_matches
 from loguru import logger
 from changedetectionio.content_fetchers.exceptions import checksumFromPreviousCheckWasTheSame
 from changedetectionio.html_tools import lxml_guard
@@ -637,11 +637,9 @@ def get_itemprop_availability_with_provenance(html_content, url=None):
     value = Restock()
     if data:
         logger.debug("Using jsonpath to find price/availability/etc")
-        price_parse = parse('$..(price|Price)')
-        pricecurrency_parse = parse('$..(priceCurrency|pricecurrency|currency)')
-        availability_parse = parse('$..(availability|Availability)')
 
-        price_result = _deduplicate_prices(price_parse.find(data))
+        price_result = _deduplicate_prices(_jsonpath_matches(
+            data, '$..price', '$..Price'))
         if price_result:
             # Right now, we just support single product items, maybe we will store the whole actual metadata seperately in teh future and
             # parse that for the UI?
@@ -653,13 +651,16 @@ def get_itemprop_availability_with_provenance(html_content, url=None):
 
             value['price'] = price_result[0]
 
-        pricecurrency_result = pricecurrency_parse.find(data)
-        if pricecurrency_result:
-            value['currency'] = pricecurrency_result[0].value
+        pricecurrency_match = _jsonpath_matches(
+            data, '$..priceCurrency', '$..pricecurrency', '$..currency',
+            first_only=True)
+        if pricecurrency_match is not None:
+            value['currency'] = pricecurrency_match.value
 
-        availability_result = availability_parse.find(data)
-        if availability_result:
-            value['availability'] = availability_result[0].value
+        availability_match = _jsonpath_matches(
+            data, '$..availability', '$..Availability', first_only=True)
+        if availability_match is not None:
+            value['availability'] = availability_match.value
 
         # Second, go dig OpenGraph which is something that jsonpath_ng cant do because of the tuples and double-dots (:)
         if not value.get('price') or not value.get('availability') or not value.get('currency'):
