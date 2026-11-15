@@ -2064,7 +2064,7 @@ class TestRestockProductScope(unittest.TestCase):
         self.assertEqual(value.get('price'), 20.0)
         self.assertIsNone(value.get('availability'))
 
-    def test_legacy_split_microdata_price_keeps_integer_part(self):
+    def test_no_url_split_microdata_price_keeps_integer_part(self):
         html = """<html><body>
         <div itemscope itemtype="http://schema.org/Product">
           <div itemprop="offers" itemscope itemtype="http://schema.org/Offer">

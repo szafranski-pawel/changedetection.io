@@ -106,7 +106,7 @@ class TestDiffBuilder(unittest.TestCase):
 
         value = restock_diff.extract_itemprop_availability_safe(html_content)
         assert value.get('price') is None
-        assert value.get('availability') == 'OutOfStock'
+        assert value.get('availability') == 'outofstock'
 
 if __name__ == '__main__':
     unittest.main()

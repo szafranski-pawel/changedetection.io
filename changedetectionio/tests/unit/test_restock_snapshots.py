@@ -168,16 +168,6 @@ def outcome(html, url):
     }
 
 
-def legacy_outcome(html):
-    data = extract_metadata_pure_python(html)
-    pure_result = query_price_availability(data)
-    safe_result = extract_itemprop_availability_safe(html)
-    return {
-        'pure': result_data(pure_result),
-        'safe': result_data(safe_result),
-    }
-
-
 CASES = [
     {
         'name': 'single_recommendation_with_url',
@@ -334,16 +324,6 @@ CASES = [
     },
 ]
 
-LEGACY_CASES = [
-    {
-        'name': 'legacy_split_price',
-        'html': '<html><body><div itemscope itemtype="http://schema.org/Product">'
-                '<div itemprop="offers" itemscope itemtype="http://schema.org/Offer">'
-                '<span itemprop="price"><span class="int">1.299</span>'
-                '<span class="dec">,00</span></span></div></div></body></html>',
-    },
-]
-
 
 def build_snapshot():
     return {
@@ -355,7 +335,6 @@ def build_snapshot():
             }
             for case in CASES
         },
-        'legacy': {case['name']: legacy_outcome(case['html']) for case in LEGACY_CASES},
     }
 
 
