@@ -183,7 +183,10 @@ class fetcher(Fetcher):
 
     def __init__(self, proxy_override=None, custom_browser_connection_url=None, **kwargs):
         super().__init__(**kwargs)
-
+        # Generic channel for challenge-solver cookies (e.g. FlareSolverr
+        # clearance) to inject into the browser context before fetching.
+        # Must arrive pre-normalized (solve_for_watch normalizes once).
+        self.cookies = kwargs.get('cookies')
         self.browser_type = os.getenv("PLAYWRIGHT_BROWSER_TYPE", 'chromium').strip('"')
 
         if custom_browser_connection_url:
@@ -320,8 +323,9 @@ class fetcher(Fetcher):
             # SOCKS5 with authentication is not supported (yet)
             # https://github.com/microsoft/playwright/issues/10567
 
-            # Set user agent to prevent Cloudflare from blocking the browser
-            # Use the default one configured in the App.py model that's passed from fetch_site_status.py
+            # Solved UA arrives folded into request_headers (generic channel);
+            # manage_user_agent picks it up like any other custom UA.
+            _ua = manage_user_agent(headers=request_headers or {})
             context = await browser.new_context(
                 accept_downloads=False,  # Should never be needed
                 # Enabled by default because sites such as GitHub need it for injected JavaScript.
@@ -331,11 +335,17 @@ class fetcher(Fetcher):
                 ignore_https_errors=True,
                 proxy=self.proxy,
                 service_workers=os.getenv('PLAYWRIGHT_SERVICE_WORKERS', 'allow'), # Should be `allow` or `block` - sites like YouTube can transmit large amounts of data via Service Workers
-                user_agent=manage_user_agent(headers=request_headers),
+                user_agent=_ua,
                 **har['context_args'],
             )
             har['context'] = context
 
+            if self.cookies:
+                try:
+                    await context.add_cookies(self.cookies)
+                    logger.info(f"Injected {len(self.cookies)} challenge-solver cookies via Playwright")
+                except Exception as e:
+                    logger.warning(f"Challenge-solver cookie inject failed (Playwright): {e}")
             self.page = await context.new_page()
 
             # Track the LATEST main-frame document response for the whole fetch, not just the one

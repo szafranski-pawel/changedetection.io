@@ -12,7 +12,7 @@ from changedetectionio.content_fetchers import SCREENSHOT_MAX_HEIGHT_DEFAULT, vi
     SCREENSHOT_SIZE_STITCH_THRESHOLD, XPATH_ELEMENT_JS, INSTOCK_DATA_JS, \
     SCREENSHOT_MAX_TOTAL_HEIGHT, FAVICON_FETCHER_JS
 from changedetectionio import gc_debounce
-from changedetectionio.content_fetchers.base import Fetcher, browser_address_for_logs, get_playwright_bypass_csp, manage_user_agent
+from changedetectionio.content_fetchers.base import Fetcher, apply_user_agent_to_puppeteer_page, browser_address_for_logs, get_playwright_bypass_csp
 from changedetectionio.proxy_url import proxy_credentials
 from changedetectionio.content_fetchers.exceptions import PageUnloadable, Non200ErrorCodeReceived, EmptyReply, BrowserFetchTimedOut, \
     BrowserConnectError
@@ -386,6 +386,10 @@ class fetcher(Fetcher):
         # Only set while this fetch's network traffic is being recorded
         self.har_recorder = None
 
+        # Generic channel for challenge-solver cookies (e.g. FlareSolverr
+        # clearance) to inject into the page before fetching.
+        # Must arrive pre-normalized (solve_for_watch normalizes once).
+        self.cookies = kwargs.get('cookies')
         if custom_browser_connection_url:
             self.browser_connection_is_custom = True
             self.browser_connection_url = custom_browser_connection_url
@@ -560,18 +564,16 @@ class fetcher(Fetcher):
             # But I could never get it to fire reliably, so we just inject it straight after
             await inject_evasions_into_page(self.page)
 
-        # This user agent is similar to what was used when tweaking the evasions in inject_evasions_into_page(..)
-        user_agent = None
-        if request_headers and request_headers.get('User-Agent'):
-            # Request_headers should now be CaaseInsensitiveDict
-            # Remove it so it's not sent again with headers after
-            user_agent = request_headers.pop('User-Agent').strip()
-            await self.page.setUserAgent(user_agent)
+        # Challenge-solver UA arrives folded into request_headers (generic
+        # channel); setUserAgent also fixes the navigator fingerprint.
+        request_headers = await apply_user_agent_to_puppeteer_page(self.page, request_headers)
 
-        if not user_agent:
-            # Attempt to strip 'HeadlessChrome' etc
-            await self.page.setUserAgent(manage_user_agent(headers=request_headers, current_ua=await self.page.evaluate('navigator.userAgent')))
-
+        if self.cookies:
+            try:
+                await self.page.setCookie(*self.cookies)
+                logger.info(f"Injected {len(self.cookies)} challenge-solver cookies via Puppeteer")
+            except Exception as e:
+                logger.warning(f"Challenge-solver cookie inject failed (Puppeteer): {e}")
         await _configure_puppeteer_csp(self.page)
         if request_headers:
             await self.page.setExtraHTTPHeaders(request_headers)

@@ -464,10 +464,43 @@ class difference_detection_processor():
             'proxy_url': self.fetcher.selected_proxy_url,
             'fetcher': prefer_fetch_backend,
         }
+        original_request = (dict(request_headers), request_method, request_body)
         await apply_fetch_request_alter(self.watch, self.datastore, plugin_request)
         request_headers = plugin_request['headers']
         request_method = plugin_request['method']
         request_body = plugin_request['body']
+        fallback_headers = None
+
+        # The solver reads the watch itself and cannot replay plugin request changes.
+        if (dict(request_headers), request_method, request_body) == original_request:
+            from changedetectionio.content_fetchers.flaresolverr import (
+                build_flaresolverr_bare_fetcher,
+                decide_challenge_route,
+                solve_for_watch,
+                stamp_backend_name,
+                warn_challenge_skipped,
+            )
+
+            challenge = await solve_for_watch(self.watch, self.datastore, url, self.fetcher.selected_proxy_url)
+            route = decide_challenge_route(prefer_fetch_backend, self.watch.has_browser_steps) if challenge else "skip"
+            if route == "bare":
+                self.fetcher = await build_flaresolverr_bare_fetcher(
+                    challenge[0], prefer_fetch_backend, fetcher_obj, self.fetcher.selected_proxy_url,
+                    custom_browser_connection_url, self.screenshot_format, self.worker_id,
+                    self.watch, self.datastore, url, fetcher=self.fetcher)
+                return
+            if route == "skip" and challenge:
+                warn_challenge_skipped(url, prefer_fetch_backend, self.watch.has_browser_steps)
+            if route == "hybrid":
+                self.fetcher.cookies = challenge[1]
+                if challenge[2]:
+                    fallback_headers = request_headers.copy()
+                    request_headers['User-Agent'] = challenge[2]
+                self.fetcher.backend_name = stamp_backend_name(prefer_fetch_backend, True)
+        else:
+            from changedetectionio.flaresolverr_pool import is_flaresolverr_effective
+            if is_flaresolverr_effective(self.watch, self.datastore):
+                logger.warning("Challenge-solver overlay skipped: a plugin altered the request")
 
         ignore_status_codes = self.watch.get('ignore_status_codes', False)
 
@@ -498,6 +531,8 @@ class difference_detection_processor():
             # Not a failure, the page is just the same as last time
             raise
         except Exception as failed_fetch:
+            if fallback_headers is not None:
+                run_args['request_headers'] = fallback_headers
             await self._fetch_with_fallbacks(failed_fetch, prefer_fetch_backend, preferred_proxy_id, run_args)
 
         # @todo .quit here could go on close object, so we can run JS if change-detected

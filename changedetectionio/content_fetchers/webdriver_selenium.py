@@ -1,6 +1,7 @@
 import os
 
-from changedetectionio.content_fetchers.base import Fetcher
+from loguru import logger
+from changedetectionio.content_fetchers.base import Fetcher, clean_cookies_for_selenium, manage_user_agent
 
 
 class fetcher(Fetcher):
@@ -29,6 +30,10 @@ class fetcher(Fetcher):
 
     def __init__(self, proxy_override=None, custom_browser_connection_url=None, **kwargs):
         super().__init__(**kwargs)
+        # Generic channel for challenge-solver cookies (e.g. FlareSolverr
+        # clearance) to inject into the driver before fetching.
+        # Must arrive pre-normalized (solve_for_watch normalizes once).
+        self.cookies = kwargs.get('cookies')
 
         # .strip('"') is going to save someone a lot of time when they accidently wrap the env value
         if not custom_browser_connection_url:
@@ -99,6 +104,14 @@ class fetcher(Fetcher):
             if self.proxy_url:
                 options.add_argument(f'--proxy-server={self.proxy_url}')
 
+            solver_ua = manage_user_agent(headers=request_headers or {})
+            if solver_ua:
+                # Challenge-solver UA arrives folded into request_headers; browse
+                # with it so the clearance cookies match the fingerprint that
+                # earned them. (Also honors a plain custom User-Agent header,
+                # which this fetcher previously ignored.)
+                options.add_argument(f'--user-agent={solver_ua}')
+
             from selenium.webdriver.remote.remote_connection import RemoteConnection
             from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
             from selenium.webdriver.remote.client_config import ClientConfig
@@ -124,6 +137,14 @@ class fetcher(Fetcher):
                 raise e
 
             try:
+                if self.cookies:
+                    # Need to be on domain before adding cookies
+                    driver.get(url)
+                    for cc in clean_cookies_for_selenium(self.cookies):
+                        try:
+                            driver.add_cookie(cc)
+                        except Exception:
+                            pass
                 driver.get(url)
 
                 if not "--window-size" in os.getenv("CHROME_OPTIONS", ""):

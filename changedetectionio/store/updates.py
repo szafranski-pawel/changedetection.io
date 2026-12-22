@@ -915,3 +915,12 @@ class DatastoreUpdatesMixin:
                             f"'{tag.get('notification_group_mode')}' -> '{mode}'")
             tag['notification_group_mode'] = mode
             tag.commit()
+
+    def update_37(self):
+        """Add global and per-watch FlareSolverr settings."""
+        self.data['settings']['application'].setdefault('flaresolverr_enabled', False)
+        self.data['settings']['requests'].setdefault('flaresolverr_enabled', False)
+        for watch in self.data['watching'].values():
+            if 'flaresolverr' not in watch:
+                watch['flaresolverr'] = 'system'
+                watch.commit()
