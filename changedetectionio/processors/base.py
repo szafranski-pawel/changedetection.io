@@ -469,6 +469,7 @@ class difference_detection_processor():
         request_headers = plugin_request['headers']
         request_method = plugin_request['method']
         request_body = plugin_request['body']
+        fallback_headers = None
 
         # The solver reads the watch itself and cannot replay plugin request changes.
         if (dict(request_headers), request_method, request_body) == original_request:
@@ -493,6 +494,7 @@ class difference_detection_processor():
             if route == "hybrid":
                 self.fetcher.cookies = challenge[1]
                 if challenge[2]:
+                    fallback_headers = request_headers.copy()
                     request_headers['User-Agent'] = challenge[2]
                 self.fetcher.backend_name = stamp_backend_name(prefer_fetch_backend, True)
         else:
@@ -529,6 +531,8 @@ class difference_detection_processor():
             # Not a failure, the page is just the same as last time
             raise
         except Exception as failed_fetch:
+            if fallback_headers is not None:
+                run_args['request_headers'] = fallback_headers
             await self._fetch_with_fallbacks(failed_fetch, prefer_fetch_backend, preferred_proxy_id, run_args)
 
         # @todo .quit here could go on close object, so we can run JS if change-detected
