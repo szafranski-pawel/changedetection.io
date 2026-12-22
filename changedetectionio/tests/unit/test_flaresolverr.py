@@ -156,6 +156,16 @@ class TestProcessorIntegration:
         warn.assert_called_once_with(WATCH_URL, "plugin_fetcher", False)
         fetcher.run.assert_awaited_once()
 
+    def test_hybrid_fallback_restores_original_user_agent(self):
+        processor, fetcher = self.processor("html_webdriver")
+        fetcher.run.side_effect = RuntimeError("browser failed")
+        processor._fetch_with_fallbacks = AsyncMock()
+        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock, return_value=(make_solution(), [], "solved-agent")), \
+             patch("changedetectionio.pluggy_interface.apply_fetch_request_alter", new_callable=AsyncMock):
+            asyncio.run(processor.call_browser())
+        fallback_args = processor._fetch_with_fallbacks.await_args.args[3]
+        assert fallback_args["request_headers"]["User-Agent"] == "original"
+
     def test_plugin_request_changes_are_not_discarded(self):
         processor, fetcher = self.processor("html_requests")
 
