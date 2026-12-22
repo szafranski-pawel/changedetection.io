@@ -241,8 +241,6 @@ class difference_detection_processor():
         # Only render values that really contain Jinja2, so a literal like {%22 (URL-encoded JSON) is sent as-is,
         # the same rule the edit form validates with
         for header_name in request_headers:
-            if challenge_ua and isinstance(header_name, str) and header_name.lower() == "user-agent":
-                continue  # about to be overwritten by the solved UA — don't render it
             value = request_headers.get(header_name)
             if isinstance(value, str) and JINJA2_MARKER_PATTERN.search(value):
                 request_headers.update({header_name: jinja_render(template_str=value)})
@@ -466,10 +464,41 @@ class difference_detection_processor():
             'proxy_url': self.fetcher.selected_proxy_url,
             'fetcher': prefer_fetch_backend,
         }
+        original_request = (dict(request_headers), request_method, request_body)
         await apply_fetch_request_alter(self.watch, self.datastore, plugin_request)
         request_headers = plugin_request['headers']
         request_method = plugin_request['method']
         request_body = plugin_request['body']
+
+        # The solver reads the watch itself and cannot replay plugin request changes.
+        if (dict(request_headers), request_method, request_body) == original_request:
+            from changedetectionio.content_fetchers.flaresolverr import (
+                build_flaresolverr_bare_fetcher,
+                decide_challenge_route,
+                solve_for_watch,
+                stamp_backend_name,
+                warn_challenge_skipped,
+            )
+
+            challenge = await solve_for_watch(self.watch, self.datastore, url, self.fetcher.selected_proxy_url)
+            route = decide_challenge_route(prefer_fetch_backend, self.watch.has_browser_steps) if challenge else "skip"
+            if route == "bare":
+                self.fetcher = await build_flaresolverr_bare_fetcher(
+                    challenge[0], prefer_fetch_backend, fetcher_obj, self.fetcher.selected_proxy_url,
+                    custom_browser_connection_url, self.screenshot_format, self.worker_id,
+                    self.watch, self.datastore, url, fetcher=self.fetcher)
+                return
+            if route == "skip" and challenge:
+                warn_challenge_skipped(url, prefer_fetch_backend, self.watch.has_browser_steps)
+            if route == "hybrid":
+                self.fetcher.cookies = challenge[1]
+                if challenge[2]:
+                    request_headers['User-Agent'] = challenge[2]
+                self.fetcher.backend_name = stamp_backend_name(prefer_fetch_backend, True)
+        else:
+            from changedetectionio.flaresolverr_pool import is_flaresolverr_effective
+            if is_flaresolverr_effective(self.watch, self.datastore):
+                logger.warning("Challenge-solver overlay skipped: a plugin altered the request")
 
         ignore_status_codes = self.watch.get('ignore_status_codes', False)
 

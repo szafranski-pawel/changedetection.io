@@ -891,6 +891,7 @@ class DatastoreUpdatesMixin:
         if any(isinstance(g, dict) and g.get('resource') == base + '/mcp/v1' for g in grants.values()):
             application['mcp_base_url'] = base
             logger.info(f"update_34: kept existing MCP sign-ins working, Public MCP address set to {base}")
+
     def update_35(self):
         """Logins are now tied to the password that is currently set, so cookies issued before that carry no
         password fingerprint. Record which password was set at upgrade time: with KEEP_OLD_SESSIONS=true those

@@ -91,6 +91,108 @@ def gate_allowed(url):
     return (True, "")
 
 
+class TestProcessorIntegration:
+    @staticmethod
+    def processor(backend):
+        from changedetectionio.processors.base import difference_detection_processor
+
+        class Watch(FakeWatch):
+            has_browser_steps = False
+            is_pdf = False
+
+            def favicon_is_expired(self):
+                return False
+
+        processor = difference_detection_processor.__new__(difference_detection_processor)
+        processor.watch = Watch(link=WATCH_URL)
+        processor.watch_uuid = "test"
+        processor.worker_id = None
+        processor.screenshot_format = "png"
+        processor.datastore = SimpleNamespace(data={"settings": {
+            "application": {"empty_pages_are_a_change": False},
+            "requests": {"timeout": 30},
+        }})
+        processor.validate_url_is_fetchable = AsyncMock()
+        processor._fetcher_for_this_check = AsyncMock(return_value=(MagicMock(), backend, None, None))
+        fetcher = MagicMock()
+        fetcher.selected_proxy_url = "http://proxy.example:8080"
+        fetcher.run = AsyncMock()
+        fetcher.quit = AsyncMock()
+        fetcher.content = "ordinary"
+        processor._new_fetcher = MagicMock(return_value=fetcher)
+        processor._request_headers = MagicMock(return_value={"User-Agent": "original"})
+        return processor, fetcher
+
+    def test_bare_uses_solution(self):
+        processor, fetcher = self.processor("html_requests")
+        solution = (make_solution(), [], None)
+        bare = MagicMock()
+        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock, return_value=solution) as solve, \
+             patch("changedetectionio.content_fetchers.flaresolverr.build_flaresolverr_bare_fetcher", new_callable=AsyncMock, return_value=bare) as build, \
+             patch("changedetectionio.pluggy_interface.apply_fetch_request_alter", new_callable=AsyncMock):
+            asyncio.run(processor.call_browser())
+        assert processor.fetcher is bare
+        assert build.await_args.kwargs["fetcher"] is fetcher
+        solve.assert_awaited_once_with(processor.watch, processor.datastore, WATCH_URL, fetcher.selected_proxy_url)
+        fetcher.run.assert_not_awaited()
+
+    def test_hybrid_passes_cookies_and_user_agent(self):
+        processor, fetcher = self.processor("html_webdriver")
+        cookies = [{"name": "clearance", "value": "ok"}]
+        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock, return_value=(make_solution(), cookies, "solved-agent")), \
+             patch("changedetectionio.pluggy_interface.apply_fetch_request_alter", new_callable=AsyncMock):
+            asyncio.run(processor.call_browser())
+        assert fetcher.cookies == cookies
+        assert fetcher.backend_name == "html_webdriver+flaresolverr"
+        assert fetcher.run.await_args.kwargs["request_headers"]["User-Agent"] == "solved-agent"
+        fetcher.quit.assert_awaited_once()
+
+    def test_unknown_backend_fetches_normally(self):
+        processor, fetcher = self.processor("plugin_fetcher")
+        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock, return_value=(make_solution(), [], None)), \
+             patch("changedetectionio.content_fetchers.flaresolverr.warn_challenge_skipped") as warn, \
+             patch("changedetectionio.pluggy_interface.apply_fetch_request_alter", new_callable=AsyncMock):
+            asyncio.run(processor.call_browser())
+        warn.assert_called_once_with(WATCH_URL, "plugin_fetcher", False)
+        fetcher.run.assert_awaited_once()
+
+    def test_plugin_request_changes_are_not_discarded(self):
+        processor, fetcher = self.processor("html_requests")
+
+        async def change_request(watch, datastore, request):
+            request["headers"]["Authorization"] = "plugin-token"
+
+        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock) as solve, \
+             patch("changedetectionio.pluggy_interface.apply_fetch_request_alter", side_effect=change_request):
+            asyncio.run(processor.call_browser())
+        solve.assert_not_awaited()
+        assert fetcher.run.await_args.kwargs["request_headers"]["Authorization"] == "plugin-token"
+
+
+class TestFlareSolverrMigration:
+    def test_existing_settings_and_watch_override_are_preserved(self):
+        from changedetectionio.store.updates import DatastoreUpdatesMixin
+
+        class Watch(dict):
+            commit = MagicMock()
+
+        existing = Watch(flaresolverr="enabled")
+        existing.commit = MagicMock()
+        missing = Watch()
+        missing.commit = MagicMock()
+        store = SimpleNamespace(data={
+            "settings": {"application": {"flaresolverr_enabled": True}, "requests": {}},
+            "watching": {"existing": existing, "missing": missing},
+        })
+        DatastoreUpdatesMixin.update_37(store)
+        assert store.data["settings"]["application"]["flaresolverr_enabled"] is True
+        assert store.data["settings"]["requests"]["flaresolverr_enabled"] is False
+        assert existing["flaresolverr"] == "enabled"
+        assert missing["flaresolverr"] == "system"
+        existing.commit.assert_not_called()
+        missing.commit.assert_called_once()
+
+
 class TestIsFlareSolverrEnabled:
     def test_disabled_without_env(self):
         with patch.dict("os.environ", {"FLARESOLVERR_URL": ""}):
@@ -1101,6 +1203,20 @@ class TestBareResponse:
         assert fetcher.status_code == 200
         assert fetcher.headers == {"ct": "t"}
         fetcher.quit.assert_awaited_once_with(watch=handler.watch)
+
+    def test_reuses_configured_fetcher(self):
+        handler = make_handler_self()
+        configured = MagicMock()
+        configured.quit = AsyncMock()
+        configured.selected_proxy_url = "checked-proxy"
+        constructor = MagicMock()
+        result = asyncio.run(build_flaresolverr_bare_fetcher(
+            make_solution(), "html_requests", constructor, None, None,
+            handler.screenshot_format, handler.worker_id, handler.watch,
+            handler.datastore, WATCH_URL, fetcher=configured))
+        assert result is configured
+        assert result.selected_proxy_url == "checked-proxy"
+        constructor.assert_not_called()
 
     def test_surrogate_response_sanitized(self):
         # Lone surrogates (strict-encode killers) are replaced, not fatal
