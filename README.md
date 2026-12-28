@@ -1,3 +1,6 @@
+> **Fork notice:** This is a fork of [changedetection.io](https://github.com/dgtlmoon/changedetection.io).
+> I try to keep it up to date with the original project; the only intended difference is FlareSolverr support.
+
 [<img src="./docs/banner-wide.png" style="max-width:100%;" alt="AI LLM Web site page change monitoring"  title="AI LLM Web site page change monitoring"  />](https://changedetection.io?src=github)
 
 # Detect Website Changes Automatically — Monitor Web Page Changes in Real Time
