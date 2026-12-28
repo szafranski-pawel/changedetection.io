@@ -93,14 +93,17 @@ def _ensure_browser_steps_loop():
 
             logger.debug("Browser steps event loop thread started and ready")
 
-def run_async_in_browser_loop(coro):
-    """Run async coroutine using the dedicated browser steps event loop"""
+def run_async_in_browser_loop(coro, timeout=None):
+    """Run async coroutine using the dedicated browser steps event loop.
+
+    timeout=None waits forever (original behavior).
+    """
     _ensure_browser_steps_loop()
 
     if _browser_steps_loop and not _browser_steps_loop.is_closed():
         logger.debug("Browser steps using dedicated event loop")
         future = asyncio.run_coroutine_threadsafe(coro, _browser_steps_loop)
-        return future.result()
+        return future.result(timeout=timeout)
     else:
         raise RuntimeError("Browser steps event loop is not available")
 
@@ -279,6 +282,26 @@ def construct_blueprint(datastore: ChangeDetectionStore):
         # time but happily previewed (and exfiltrated) here.
         await validate_fetch_url_async(watch.link)
 
+        # Challenge-solver overlay for live UI (e.g. FlareSolverr): solved
+        # cookies/UA flow through the generic cookies=/headers= channels.
+        challenge_cookies, challenge_headers = None, None
+        try:
+            from changedetectionio.content_fetchers.flaresolverr import solve_for_watch
+
+            _proxy_url = proxy.get('server') if proxy else None
+            challenge = await solve_for_watch(watch, datastore, watch.link, proxy_url=_proxy_url)
+            if challenge:
+                _, challenge_cookies, challenge_ua = challenge
+                if challenge_ua:
+                    # Plain dict (user casing preserved): drop every UA spelling
+                    # first so the solved UA is the single User-Agent sent.
+                    # Untouched when the daemon sent no UA — keep the user's own.
+                    challenge_headers = {k: v for k, v in (watch.get('headers') or {}).items()
+                                         if not (isinstance(k, str) and k.lower() == "user-agent")}
+                    challenge_headers['User-Agent'] = challenge_ua
+        except Exception as e:
+            logger.warning(f"Challenge-solver live UI failed for {watch.link}: {e}")
+
         fetcher_name = watch.get_fetch_backend or 'system'
         if fetcher_name == 'system':
             fetcher_name = datastore.data['settings']['application'].get('fetch_backend', 'html_requests')
@@ -292,7 +315,8 @@ def construct_blueprint(datastore: ChangeDetectionStore):
             playwright_browser=browser,
             proxy=proxy,
             start_url=watch.link,
-            headers=watch.get('headers')
+            headers=challenge_headers if challenge_headers is not None else watch.get('headers'),
+            cookies=challenge_cookies,
         )
         await browserstepper.connect(proxy=proxy)
         browsersteps_start_session['browserstepper'] = browserstepper
@@ -320,9 +344,11 @@ def construct_blueprint(datastore: ChangeDetectionStore):
         logger.debug("browser_steps.py connecting")
 
         try:
-            # Run the async function in the dedicated browser steps event loop
+            # Run the async function in the dedicated browser steps event loop.
+            # (Solver timeouts are owned by the solver itself: the daemon
+            # maxTimeout plus the client timeout bound every solve.)
             browsersteps_sessions[browsersteps_session_id] = run_async_in_browser_loop(
-                start_browsersteps_session(watch_uuid)
+                start_browsersteps_session(watch_uuid),
             )
 
             # Store the mapping of watch_uuid -> browsersteps_session_id

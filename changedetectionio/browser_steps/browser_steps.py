@@ -383,13 +383,17 @@ class browsersteps_live_ui(steppable_browser_interface):
 
     browser_type = os.getenv("PLAYWRIGHT_BROWSER_TYPE", 'chromium').strip('"')
 
-    def __init__(self, playwright_browser, proxy=None, headers=None, start_url=None):
+    def __init__(self, playwright_browser, proxy=None, headers=None, start_url=None, cookies=None):
         self.headers = headers or {}
         self.age_start = time.time()
         self.playwright_browser = playwright_browser
         self.start_url = start_url
         self._is_cleaned_up = False
         self.proxy = proxy
+        # Generic channel for challenge-solver cookies (e.g. FlareSolverr
+        # clearance) to inject into the live-UI context before connecting.
+        # Must arrive pre-normalized (solve_for_watch normalizes once).
+        self.cookies = cookies
         # Note: connect() is now async and must be called separately
 
     def __del__(self):
@@ -404,6 +408,8 @@ class browsersteps_live_ui(steppable_browser_interface):
         now = time.time()
 
         # @todo handle multiple contexts, bind a unique id from the browser on each req?
+        # Solved UA arrives folded into self.headers (generic channel);
+        # manage_user_agent picks it up like any other custom UA.
         self.context = await self.playwright_browser.new_context(
             accept_downloads=False,  # Should never be needed
             bypass_csp=get_playwright_bypass_csp(),
@@ -411,9 +417,15 @@ class browsersteps_live_ui(steppable_browser_interface):
             ignore_https_errors=True,
             proxy=proxy,
             service_workers=os.getenv('PLAYWRIGHT_SERVICE_WORKERS', 'allow'),
-            # Should be `allow` or `block` - sites like YouTube can transmit large amounts of data via Service Workers
+            # Should be `allow` or `block` - sites like YouTube can transmit large amounts of data through Service Workers
             user_agent=manage_user_agent(headers=self.headers),
         )
+        if self.cookies:
+            try:
+                await self.context.add_cookies(self.cookies)
+                logger.info(f"Injected {len(self.cookies)} challenge-solver cookies via BrowserSteps live UI")
+            except Exception as e:
+                logger.warning(f"Challenge-solver cookie inject failed (BrowserSteps live UI): {e}")
 
         self.page = await self.context.new_page()
 
