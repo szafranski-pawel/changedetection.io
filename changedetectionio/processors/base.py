@@ -499,17 +499,21 @@ class difference_detection_processor():
                 warn_challenge_skipped,
             )
 
-            challenge = await solve_for_watch(self.watch, self.datastore, url, self.fetcher.selected_proxy_url)
-            route = decide_challenge_route(prefer_fetch_backend, self.watch.has_browser_steps) if challenge else "skip"
-            if route == "bare":
+            route = decide_challenge_route(prefer_fetch_backend, self.watch.has_browser_steps)
+            if route == "skip":
+                from changedetectionio.flaresolverr_pool import is_flaresolverr_effective
+                if is_flaresolverr_effective(self.watch, self.datastore):
+                    warn_challenge_skipped(url, prefer_fetch_backend, self.watch.has_browser_steps)
+                challenge = None
+            else:
+                challenge = await solve_for_watch(self.watch, self.datastore, url, self.fetcher.selected_proxy_url)
+            if route == "bare" and challenge:
                 self.fetcher = await build_flaresolverr_bare_fetcher(
                     challenge[0], prefer_fetch_backend, fetcher_obj, self.fetcher.selected_proxy_url,
                     custom_browser_connection_url, self.screenshot_format, self.worker_id,
                     self.watch, self.datastore, url, fetcher=self.fetcher)
                 return
-            if route == "skip" and challenge:
-                warn_challenge_skipped(url, prefer_fetch_backend, self.watch.has_browser_steps)
-            if route == "hybrid":
+            if route == "hybrid" and challenge:
                 self.fetcher.cookies = challenge[1]
                 if challenge[2]:
                     fallback_headers = request_headers.copy()

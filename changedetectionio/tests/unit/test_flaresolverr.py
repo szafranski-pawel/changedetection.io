@@ -147,13 +147,30 @@ class TestProcessorIntegration:
         assert fetcher.run.await_args.kwargs["request_headers"]["User-Agent"] == "solved-agent"
         fetcher.quit.assert_awaited_once()
 
-    def test_unknown_backend_fetches_normally(self):
-        processor, fetcher = self.processor("plugin_fetcher")
-        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock, return_value=(make_solution(), [], None)), \
+    @pytest.mark.parametrize(("backend", "steps"), [
+        ("html_firecrawl", False), ("plugin_fetcher", False), ("html_requests", True),
+    ])
+    def test_unsupported_backend_fetches_normally_without_solving(self, backend, steps):
+        processor, fetcher = self.processor(backend)
+        processor.watch.has_browser_steps = steps
+        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock, side_effect=RuntimeError("solver unavailable")) as solve, \
+             patch("changedetectionio.flaresolverr_pool.is_flaresolverr_effective", return_value=True), \
              patch("changedetectionio.content_fetchers.flaresolverr.warn_challenge_skipped") as warn, \
              patch("changedetectionio.pluggy_interface.apply_fetch_request_alter", new_callable=AsyncMock):
             asyncio.run(processor.call_browser())
-        warn.assert_called_once_with(WATCH_URL, "plugin_fetcher", False)
+        solve.assert_not_awaited()
+        warn.assert_called_once_with(WATCH_URL, backend, steps)
+        fetcher.run.assert_awaited_once()
+
+    def test_unsupported_backend_does_not_warn_when_solver_disabled(self):
+        processor, fetcher = self.processor("plugin_fetcher")
+        with patch("changedetectionio.content_fetchers.flaresolverr.solve_for_watch", new_callable=AsyncMock) as solve, \
+             patch("changedetectionio.flaresolverr_pool.is_flaresolverr_effective", return_value=False), \
+             patch("changedetectionio.content_fetchers.flaresolverr.warn_challenge_skipped") as warn, \
+             patch("changedetectionio.pluggy_interface.apply_fetch_request_alter", new_callable=AsyncMock):
+            asyncio.run(processor.call_browser())
+        solve.assert_not_awaited()
+        warn.assert_not_called()
         fetcher.run.assert_awaited_once()
 
     def test_hybrid_fallback_restores_original_user_agent(self):
